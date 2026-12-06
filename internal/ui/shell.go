@@ -827,6 +827,9 @@ func (s *shell) dropResume(runID string) {
 	s.mu.Unlock()
 }
 
+// resumeBusyNotice 是 Resume 拿不到写锁时给用户的话。库没有执行，确认单保持可重开。
+const resumeBusyNotice = "库正忙，没有执行，确认单仍在待确认列表里，可以稍后重开。"
+
 func (s *shell) afterResume(runID string, res run.ResumeResult, err error) {
 	fn := func() {
 		s.dropResume(runID)
@@ -836,6 +839,10 @@ func (s *shell) afterResume(runID string, res run.ResumeResult, err error) {
 		switch {
 		case errors.Is(err, session.ErrBusy):
 			s.notice = "这张确认单正在等待决定。"
+		case errors.Is(err, run.ErrBusy):
+			// 写锁有界重试后仍拿不到。整段已回滚，运行仍挂起，确认单还在列表里。
+			// 不把会话标成失败，也不在这里自动再试：用户稍后从列表重开。
+			s.notice = resumeBusyNotice
 		case err == nil && res.State == run.StateCompleted:
 			s.notice = "已按冻结参数执行一次。没有继续问模型。"
 			s.state.NoteRun(runID, events.DoneCompleted, s.notice)
