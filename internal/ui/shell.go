@@ -18,6 +18,7 @@ import (
 	"github.com/loveRyujin/lantern/core/run"
 	"github.com/loveRyujin/lantern/core/tools"
 	"github.com/loveRyujin/lantern/core/workspace"
+	"github.com/loveRyujin/lantern/internal/envcheck"
 	"github.com/loveRyujin/lantern/internal/ui/session"
 )
 
@@ -43,6 +44,14 @@ type Options struct {
 	// DemoToolDelay 大于零时，演示循环的 export_data 在 Execute 里先等这么久（理会 ctx）再计数执行。
 	// 给真实窗口里「工具执行中」退出和硬杀的验证用，默认零。
 	DemoToolDelay time.Duration
+	// PyrtRoot 是产品 Python 运行时根目录，和 -pyrt-root 相同。
+	// 空且有数据目录时用 <数据目录>/pyrt。检测只读这个目录，不调用 Ensure。
+	PyrtRoot string
+	// Env 覆盖环境检测。PyrtRoot 为空时用上面的产品根目录。测试把 Ollama 指到回环。
+	Env envcheck.Config
+	// EnvShot 非空时，等环境检测结束，打开设置页写成这张 PNG 后退出。
+	// 和 -check 一样是冒烟工具，不是沙箱自检。
+	EnvShot string
 }
 
 // shell 是主窗口。mygo 类型只留在这个文件所在的包里。
@@ -85,6 +94,13 @@ type shell struct {
 	exit  func()
 	// overlay 是上一帧画的弹窗，只在界面线程读写。
 	overlay overlayKind
+
+	envMu        sync.Mutex
+	envCfg       envcheck.Config
+	envReport    envcheck.Report
+	envReady     bool
+	envRunning   bool
+	settingsOpen bool
 }
 
 type overlayKind int
@@ -115,33 +131,41 @@ func Run(opts Options) error {
 		// 关窗口先到 OnClose，再进 Quit 流程到 OnBeforeQuit；Cmd+Q、App.Quit 和第一个 SIGINT/SIGTERM 只到后者。
 		// 第二个信号由 mygo 直接 os.Exit，不经过这里，留给启动扫描。
 		mygo.App.OnBeforeQuit(s.onBeforeQuit)
-		s.win = mygo.NewWindow(mygo.WindowOptions{
+		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:   "lantern",
 			Width:   1080,
 			Height:  720,
 			Content: mygoui.View(s.view),
 		})
-		s.win.OnClose(s.onClose)
-		if opts.CheckPrompt == "" {
-			return
+		s.mu.Lock()
+		s.win = win
+		s.mu.Unlock()
+		win.OnClose(s.onClose)
+		switch {
+		case opts.CheckPrompt != "":
+			go s.runCheck(errc, func() error {
+				if s.analysis != nil {
+					return s.autoChart(opts.CheckPrompt)
+				}
+				return s.autoAsk(opts.CheckPrompt)
+			})
+		case opts.EnvShot != "":
+			go s.runCheck(errc, func() error { return s.captureSettings(opts.EnvShot) })
 		}
-		go s.runCheck(errc, func() error {
-			if s.analysis != nil {
-				return s.autoChart(opts.CheckPrompt)
-			}
-			return s.autoAsk(opts.CheckPrompt)
-		})
 	})
 	if err := mygo.App.Run(); err != nil {
 		return err
 	}
-	if opts.CheckPrompt == "" {
+	if opts.CheckPrompt == "" && opts.EnvShot == "" {
 		return nil
 	}
 	select {
 	case err := <-errc:
 		return err
 	default:
+		if opts.EnvShot != "" {
+			return errors.New("ui: 设置页截图没有返回结果")
+		}
 		return errors.New("ui: 自动提问没有返回结果")
 	}
 }
@@ -210,6 +234,8 @@ func newShell(ctx context.Context, opts Options) (*shell, error) {
 		return nil, err
 	}
 	s.reloadList()
+	s.envCfg = envConfig(root, opts)
+	s.startEnvCheck()
 	return s, nil
 }
 
@@ -247,6 +273,17 @@ func (s *shell) recoverAtStart() error {
 	}
 	s.notice = startupNotice(interrupted, illegal)
 	return nil
+}
+
+func envConfig(dataRoot string, opts Options) envcheck.Config {
+	cfg := opts.Env
+	if strings.TrimSpace(cfg.PyrtRoot) == "" {
+		cfg.PyrtRoot = strings.TrimSpace(opts.PyrtRoot)
+	}
+	if strings.TrimSpace(cfg.PyrtRoot) == "" && strings.TrimSpace(dataRoot) != "" {
+		cfg.PyrtRoot = envcheck.DataPyrtRoot(dataRoot)
+	}
+	return cfg
 }
 
 // startupNotice 把执行中断和无法恢复的残留分开说：前者是工具跑到一半，后者是没有可恢复的断点或确认单。
@@ -314,9 +351,12 @@ func (s *shell) view(c *mygoui.Context) {
 		})
 		mygoui.Row(c).Grow(1).Children(func() {
 			s.sidebar(c)
-			if s.trace.open {
+			switch {
+			case s.trace.open:
 				s.traceView(c)
-			} else {
+			case s.settingsOpen:
+				s.settingsView(c)
+			default:
 				s.conversation(c)
 			}
 		})
@@ -377,7 +417,15 @@ func (s *shell) sidebar(c *mygoui.Context) {
 		}
 		mygoui.Text(c, "待确认").Bold()
 		s.pendingList(c)
+		if hint := s.envHint(); hint != "" {
+			mygoui.Text(c, hint).TextColor(t.TextMuted)
+		}
+		if mygoui.Button(c, "设置").Clicked() {
+			s.closeTrace()
+			s.settingsOpen = true
+		}
 		if mygoui.Button(c, "运行轨迹").Clicked() {
+			s.settingsOpen = false
 			s.openTrace("")
 		}
 	})
