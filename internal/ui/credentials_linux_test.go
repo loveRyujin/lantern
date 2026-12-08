@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,15 +17,30 @@ import (
 	"github.com/loveRyujin/lantern/internal/ui/session"
 )
 
+// 工作目录本身不能列（Landlock 对 cwd 返回 EACCES）。
+// 能看的目录是 OUTPUT_DIR、INPUT_DIR、TMPDIR；列不到的目录记成不可用，不能让整次执行失败。
 const sandboxEnvCode = `import os, csv
-path = os.environ["OUTPUT_DIR"] + "/env.csv"
+out = os.environ["OUTPUT_DIR"]
+path = out + "/env.csv"
+
+def entries(directory):
+    try:
+        return sorted(os.listdir(directory))
+    except OSError as exc:
+        return ["<unavailable errno=" + str(getattr(exc, "errno", "")) + ">"]
+
 with open(path, "w", newline="") as handle:
     writer = csv.writer(handle)
     writer.writerow(["kind", "name", "value"])
     for key in sorted(os.environ):
         writer.writerow(["env", key, os.environ[key]])
-    for name in sorted(os.listdir(".")):
-        writer.writerow(["file", name, ""])
+    seen = []
+    for directory in (out, os.environ.get("INPUT_DIR", ""), os.environ.get("TMPDIR", ""), "."):
+        if not directory or directory in seen:
+            continue
+        seen.append(directory)
+        for name in entries(directory):
+            writer.writerow(["file", directory + "/" + name, ""])
 print("lantern-env-dumped")
 `
 
@@ -87,7 +103,7 @@ func TestCredentialSandboxDoesNotSeeKey(t *testing.T) {
 	}
 	charts, ok := an.Charts("星禾", "run-sandbox")
 	if !ok || len(charts.Failures) != 0 {
-		t.Fatalf("运行记录 failures=%d ok=%v", len(charts.Failures), ok)
+		t.Fatalf("运行记录 failures=%d ok=%v 失败=%s", len(charts.Failures), ok, formatPythonFailures(charts.Failures))
 	}
 	var artifactID string
 	for _, ch := range charts.Charts {
@@ -105,8 +121,19 @@ func TestCredentialSandboxDoesNotSeeKey(t *testing.T) {
 	if bytes.Contains(art.Data, []byte(secret)) {
 		t.Fatal("沙箱产物含有 Key")
 	}
-	if !bytes.Contains(art.Data, []byte("env")) || !bytes.Contains(art.Data, []byte("kind")) {
-		t.Fatal("产物里没有环境清单")
+	if !bytes.Contains(art.Data, []byte("env")) || !bytes.Contains(art.Data, []byte("kind")) || !bytes.Contains(art.Data, []byte("file")) {
+		t.Fatal("产物里没有环境清单或文件列表")
 	}
 	assertNoSecret(t, root, secret)
+}
+
+func formatPythonFailures(failures []session.PythonFailure) string {
+	if len(failures) == 0 {
+		return ""
+	}
+	parts := make([]string, len(failures))
+	for i, f := range failures {
+		parts[i] = f.CallID + " code=" + f.Code + " message=" + f.Message
+	}
+	return strings.Join(parts, " | ")
 }
