@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"github.com/loveRyujin/lantern/core/approval"
 	"github.com/loveRyujin/lantern/core/events"
 	"github.com/loveRyujin/lantern/core/workspace"
+	"github.com/loveRyujin/lantern/internal/envcheck"
 	"github.com/loveRyujin/lantern/internal/ui/session"
 	_ "modernc.org/sqlite"
 )
@@ -940,11 +942,30 @@ func testShell(t *testing.T, runner session.Runner, ids ...string) *shell {
 	for i, id := range ids {
 		ws[i] = session.Workspace{ID: id}
 	}
-	s, err := newShell(t.Context(), Options{Workspaces: ws, Runner: runner})
+	s, err := newShell(t.Context(), Options{Workspaces: ws, Runner: runner, Env: isolatedEnv(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return s
+}
+
+// isolatedEnv 让界面测试不拨本机 11434，也不探测系统 Python。
+func isolatedEnv(t *testing.T) envcheck.Config {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return envcheck.Config{
+		PyrtRoot:      t.TempDir(),
+		Python:        filepath.Join(t.TempDir(), "missing-python"),
+		OllamaBaseURL: "http://" + addr,
+		OllamaTimeout: 200 * time.Millisecond,
+	}
 }
 
 func tester(s *shell) *mygoui.Tester {
