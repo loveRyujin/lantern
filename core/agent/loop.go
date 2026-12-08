@@ -186,6 +186,10 @@ func (l *Loop) Run(ctx context.Context, in Input) (Outcome, error) {
 			if runCtx.Err() != nil {
 				return l.finish(runCtx, in, modelCalls, statusFromContext(runCtx), contextError(runCtx))
 			}
+			// 缺 Key 重试不会自己变出来。立刻结束，对话才能给出和设置页同一条指引。
+			if errors.Is(err, llm.ErrMissingAPIKey) {
+				return l.finish(runCtx, in, modelCalls, StateFailed, err)
+			}
 			if isStreamTruncated(err) {
 				if recErr := l.recordArgTruncation(runCtx, in); recErr != nil {
 					return l.finish(runCtx, in, modelCalls, StateFailed, recErr)
@@ -780,6 +784,8 @@ func (l *Loop) recordModel(ctx context.Context, in Input, resp llm.Response, dur
 		ev.Code = "model_failed"
 		if isStreamTruncated(callErr) {
 			ev.Code = tools.CodeArgumentsIncomplete
+		} else if errors.Is(callErr, llm.ErrMissingAPIKey) {
+			ev.Code = llm.CodeMissingAPIKey
 		}
 		ev.Summary = "模型调用失败"
 	case len(resp.Message.ToolCalls) > 0:

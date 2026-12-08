@@ -281,6 +281,40 @@ func (a *Analysis) Fetch(workspaceID, runID, artifactID string) (sandbox.Artifac
 	return art, nil
 }
 
+// CopyArtifact 取一件已保留产物的完整副本，不限 PNG。界面画图仍走 Fetch，超限和非 PNG 不会读字节。
+func (a *Analysis) CopyArtifact(workspaceID, runID, artifactID string) (sandbox.Artifact, error) {
+	if a == nil {
+		return sandbox.Artifact{}, chartErr(pythonx.CodeClosed, "分析会话已关闭")
+	}
+	a.mu.Lock()
+	rec := a.runs[runID]
+	if rec == nil {
+		a.mu.Unlock()
+		return sandbox.Artifact{}, chartErr(pythonx.CodeClosed, "分析会话已关闭")
+	}
+	if rec.workspaceID != workspaceID {
+		a.mu.Unlock()
+		return sandbox.Artifact{}, chartErr(pythonx.CodeScope, "产物不属于当前工作区和运行")
+	}
+	var found bool
+	var sess *pythonx.Session
+	for i := range rec.charts {
+		if rec.charts[i].ArtifactID == artifactID {
+			found = true
+			sess = rec.session
+			break
+		}
+	}
+	a.mu.Unlock()
+	if !found {
+		return sandbox.Artifact{}, chartErr(pythonx.CodeArtifact, "产物不存在")
+	}
+	if sess == nil {
+		return sandbox.Artifact{}, chartErr(pythonx.CodeClosed, "分析会话已关闭")
+	}
+	return sess.GetArtifact(workspaceID, runID, artifactID)
+}
+
 func (a *Analysis) maxBytes() int {
 	if a.MaxChartBytes < 1 || int64(a.MaxChartBytes) > sandbox.MaxArtifactBytes {
 		return int(sandbox.MaxArtifactBytes)

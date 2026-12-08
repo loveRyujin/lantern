@@ -156,10 +156,7 @@ func (g *Grok) resolveAPIKey(ctx context.Context) (string, error) {
 	if key, err := normalizeKey(g.apiKey); err != nil || key != "" {
 		return key, err
 	}
-	if key, err := normalizeKey(g.getenv(EnvAPIKey)); err != nil || key != "" {
-		return key, err
-	}
-	if key, err := normalizeKey(g.getenv(EnvAPIKeyAlias)); err != nil || key != "" {
+	if key, _, err := envAPIKey(g.envLookup()); err != nil || key != "" {
 		return key, err
 	}
 	if g.secrets != nil {
@@ -178,20 +175,47 @@ func (g *Grok) resolveAPIKey(ctx context.Context) (string, error) {
 	}
 	return "", &Error{
 		Code:    CodeMissingAPIKey,
-		Message: "缺少 grok API Key（环境变量 XAI_API_KEY 或 GROK_API_KEY，或 Secrets）",
+		Message: MissingAPIKeyMessage,
 	}
 }
 
-func (g *Grok) getenv(key string) string {
-	lookup := envLookup
+// MissingAPIKeyMessage 是缺少 grok API Key 时给用户的那一句。
+// 设置页和对话都用它，避免两处文案各写各的。
+const MissingAPIKeyMessage = "缺少 grok API Key（环境变量 XAI_API_KEY 或 GROK_API_KEY，或 Secrets）"
+
+// EnvAPIKeyName 报告 grok 实际会采用的环境变量名。
+// 顺序与 resolveAPIKey 相同：XAI_API_KEY，然后 GROK_API_KEY。
+// 都没有可用值时 name 为空。值含有非法字符时返回该变量名和错误；调用方不要记录变量的值。
+func EnvAPIKeyName(lookup func(string) (string, bool)) (string, error) {
+	_, name, err := envAPIKey(lookup)
+	return name, err
+}
+
+func envAPIKey(lookup func(string) (string, bool)) (value, name string, err error) {
+	if lookup == nil {
+		lookup = envLookup
+	}
+	for _, name := range []string{EnvAPIKey, EnvAPIKeyAlias} {
+		raw, ok := lookup(name)
+		if !ok {
+			continue
+		}
+		key, err := normalizeKey(raw)
+		if err != nil {
+			return "", name, err
+		}
+		if key != "" {
+			return key, name, nil
+		}
+	}
+	return "", "", nil
+}
+
+func (g *Grok) envLookup() func(string) (string, bool) {
 	if g != nil && g.lookupEnv != nil {
-		lookup = g.lookupEnv
+		return g.lookupEnv
 	}
-	v, ok := lookup(key)
-	if !ok {
-		return ""
-	}
-	return v
+	return envLookup
 }
 
 func envLookup(key string) (string, bool) {

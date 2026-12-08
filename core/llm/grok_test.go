@@ -65,6 +65,40 @@ func TestGrokIDAndModelDefault(t *testing.T) {
 	}
 }
 
+func TestEnvAPIKeyName(t *testing.T) {
+	name, err := EnvAPIKeyName(func(k string) (string, bool) {
+		if k == EnvAPIKey {
+			return "  xai-env-api-key-0123456789 ", true
+		}
+		return "grok-env-api-key-0123456789", true
+	})
+	if err != nil || name != EnvAPIKey {
+		t.Fatalf("name=%s err=%v", name, err)
+	}
+	name, err = EnvAPIKeyName(func(k string) (string, bool) {
+		if k == EnvAPIKeyAlias {
+			return "grok-env-api-key-0123456789", true
+		}
+		return "", false
+	})
+	if err != nil || name != EnvAPIKeyAlias {
+		t.Fatalf("alias name=%s err=%v", name, err)
+	}
+	name, err = EnvAPIKeyName(func(string) (string, bool) { return "   ", true })
+	if err != nil || name != "" {
+		t.Fatalf("blank name=%s err=%v", name, err)
+	}
+	name, err = EnvAPIKeyName(func(k string) (string, bool) {
+		if k == EnvAPIKey {
+			return "bad\nkey-0123456789", true
+		}
+		return "", false
+	})
+	if err == nil || name != EnvAPIKey {
+		t.Fatalf("illegal name=%s err=%v", name, err)
+	}
+}
+
 func TestGrokKeyResolution(t *testing.T) {
 	const (
 		explicit = "explicit-api-key-0123456789"
