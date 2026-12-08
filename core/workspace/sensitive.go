@@ -68,15 +68,63 @@ func (h *Handle) ConfirmExport(ctx context.Context, approvalID string, cc approv
 	if err := h.consumeApproval(ctx, approvalID, cc, exportObject); err != nil {
 		return ExportGrant{}, err
 	}
+	return h.mint(approvalID)
+}
+
+// GrantConsumedExport 给一张已经被本进程消费掉的导出确认补发一次性凭证。
+//
+// 循环内批准走 [Handle.ConfirmExport]：它自己消费确认单再签发凭证。
+// 从待确认列表重开时，Resume 先在同一个事务里消费确认单并写下 executing，
+// 之后工具才运行，这时确认单已经不是 approved，再调 ConfirmExport 会失败。
+// 本方法不消费、不改确认单，只核对它已经是 consumed，并且工作区、动作、
+// 导出对象、运行、步骤和参数哈希都与 cc 一致，然后签发一张凭证。
+// 同一张确认单在这个进程里只能签发一次。伪造、尚未消费、对象或工作区不符、
+// 再要一次，都返回 [ErrExportUnconfirmed]，并且不打开 sensitive.db。
+func (h *Handle) GrantConsumedExport(ctx context.Context, approvalID string, cc approval.ConsumeContext, exportObject string) (ExportGrant, error) {
+	if err := ctx.Err(); err != nil {
+		return ExportGrant{}, err
+	}
+	if h == nil || h.Runs == nil {
+		return ExportGrant{}, ErrExportUnconfirmed
+	}
+	if err := validateApprovalID(approvalID); err != nil {
+		return ExportGrant{}, err
+	}
+	if err := validateExportObject(exportObject); err != nil {
+		return ExportGrant{}, err
+	}
+	var runID, stepID, hash, workspaceID, action, object, state string
+	err := h.Runs.QueryRowContext(ctx, `
+		SELECT run_id, step_id, params_hash, workspace_id, action, export_object, state
+		FROM approvals WHERE id = ?`, approvalID,
+	).Scan(&runID, &stepID, &hash, &workspaceID, &action, &object, &state)
+	if err != nil {
+		return ExportGrant{}, fmt.Errorf("workspace: approval: %w", ErrExportUnconfirmed)
+	}
+	if state != string(approval.StateConsumed) || action != actionExportData || workspaceID != h.ID || object != exportObject ||
+		runID != cc.RunID || stepID != cc.StepID || hash != cc.ArgsHash {
+		return ExportGrant{}, ErrExportUnconfirmed
+	}
+	return h.mint(approvalID)
+}
+
+func (h *Handle) mint(approvalID string) (ExportGrant, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
 		return ExportGrant{}, fmt.Errorf("workspace: closed: %w", ErrExportUnconfirmed)
 	}
+	if h.minted == nil {
+		h.minted = map[string]struct{}{}
+	}
+	if _, ok := h.minted[approvalID]; ok {
+		return ExportGrant{}, ErrExportUnconfirmed
+	}
+	h.minted[approvalID] = struct{}{}
 	h.nextGrant++
 	id := h.nextGrant
 	if h.grants == nil {
-		h.grants = make(map[uint64]*exportGrant)
+		h.grants = map[uint64]*exportGrant{}
 	}
 	h.grants[id] = &exportGrant{approvalID: approvalID}
 	return ExportGrant{h: h, id: id, approvalID: approvalID}, nil

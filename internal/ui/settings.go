@@ -145,14 +145,16 @@ func (s *shell) credentialSection(c *mygoui.Context) {
 	}
 	mygoui.Text(c, st.Detail)
 	mygoui.Text(c, st.Guidance).TextColor(t.TextMuted)
-	if lr, ok := s.runner.(*session.LoopRunner); ok && lr.Demo {
-		mygoui.Text(c, "当前对话仍是演示模型。Key 保存在本次运行的内存里，生产 Runner 接入后才会用来调用 grok。").TextColor(t.TextMuted)
+	if lr, ok := s.runner.(*session.LoopRunner); ok && lr.Demo && !s.modeLocked {
+		mygoui.Text(c, "当前是演示模式。保存 Key 后，下一次提问使用生产 Runner，不用重启。").TextColor(t.TextMuted)
 	}
 	mygoui.TextInput(c, &s.credDraft).Placeholder("输入后只留在本次运行的内存中").Label("API Key").Password()
 	saved := mygoui.Button(c, "保存到本次运行").Clicked()
 	cleared := mygoui.Button(c, "清除内存中的 Key").Clicked()
 	if saved {
-		_ = s.creds.Save(s.credDraft)
+		if err := s.creds.Save(s.credDraft); err == nil {
+			s.useProduction()
+		}
 		s.credDraft = ""
 		s.credWipe = true
 	}
