@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -12,10 +13,12 @@ import (
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+
 	"github.com/loveRyujin/lantern/core/approval"
 	"github.com/loveRyujin/lantern/core/events"
 	"github.com/loveRyujin/lantern/core/llm"
 	"github.com/loveRyujin/lantern/core/pyrt"
+	"github.com/loveRyujin/lantern/core/rag"
 	"github.com/loveRyujin/lantern/core/run"
 	"github.com/loveRyujin/lantern/core/tools"
 	"github.com/loveRyujin/lantern/core/workspace"
@@ -32,7 +35,8 @@ type Options struct {
 	Root string
 	// Workspaces 直接指定侧边栏。测试用它，避免碰本机数据目录。
 	Workspaces []session.Workspace
-	// Runner 把提问写成 core/events。空则用确定性演示循环，经真实 Agent 循环确认，不联网。
+	// Runner 把提问写成 core/events。空则在已配置 Key 时用生产 Runner，否则用确定性演示循环。
+	// -check、出图演示和调用方传入的 Runner 保持原样，不因保存 Key 而切换。
 	Runner session.Runner
 	// CheckPrompt 非空时，窗口起来后自动提这一问，回答结束就退出。
 	// 给本机冒烟用。默认测试不设置它，CI 也不会打开窗口。
@@ -55,6 +59,11 @@ type Options struct {
 	EnvShot string
 	// Credentials 是设置页和 grok 工厂共用的凭据本。空则新建，探测真实的 mygo.Secrets。
 	Credentials *CredentialBook
+	// GrokBaseURL 和 GrokClient 交给生产 Runner 的 grok 工厂。空地址用 grok 默认端点。
+	GrokBaseURL string
+	GrokClient  *http.Client
+	// Embedder 是生产 search_docs 使用的嵌入。空则用本机 Ollama，地址与环境检测相同。
+	Embedder rag.Embedder
 }
 
 // shell 是主窗口。mygo 类型只留在这个文件所在的包里。
@@ -107,6 +116,11 @@ type shell struct {
 
 	creds     *CredentialBook
 	credDraft string
+	// modeLocked 为真时保持调用方指定的演示或出图运行器，保存 Key 也不切换。
+	modeLocked bool
+	grokBase   string
+	grokClient *http.Client
+	embedder   rag.Embedder
 	// credWipe 在下一帧绘制输入框之前清空草稿，避免编辑器把刚保存的值写回去。
 	credWipe bool
 }
@@ -129,9 +143,11 @@ func Run(opts Options) error {
 	if err != nil {
 		return err
 	}
-	if s.ownsAnalysis {
-		defer s.analysis.Close()
-	}
+	defer func() {
+		if s.ownsAnalysis {
+			_ = s.analysis.Close()
+		}
+	}()
 	mygo.Theme.SetSource(mygo.ThemeLight)
 	s.exit = mygo.App.Quit
 	errc := make(chan error, 1)
@@ -202,23 +218,44 @@ func newShell(ctx context.Context, opts Options) (*shell, error) {
 	if err != nil {
 		return nil, err
 	}
+	creds := opts.Credentials
+	if creds == nil {
+		creds = NewCredentialBook(nil)
+	}
+	envCfg := envConfig(root, opts)
 	runner := opts.Runner
 	var waiter *session.Waiter
 	owns := false
+	locked := opts.Runner != nil || opts.Python != nil || opts.CheckPrompt != "" || opts.DemoToolDelay > 0
 	if runner == nil {
 		if strings.TrimSpace(root) == "" {
 			return nil, errors.New("ui: 演示循环需要数据目录")
 		}
 		waiter = session.NewWaiter()
-		if opts.Python != nil {
+		switch {
+		case opts.Python != nil:
 			runner = session.NewChartDemoRunner(root, waiter, &session.Analysis{Runtime: *opts.Python})
 			owns = true
-		} else {
+		case locked || !creds.Configured():
 			lr := session.NewDemoRunner(root, waiter)
 			if opts.DemoToolDelay > 0 {
 				lr.Tool = delayTool{Tool: lr.Tool, delay: opts.DemoToolDelay}
 			}
 			runner = lr
+		default:
+			emb := opts.Embedder
+			var err error
+			if emb == nil {
+				emb, err = ollamaEmbedder(envCfg.OllamaBaseURL)
+				if err != nil {
+					return nil, err
+				}
+			}
+			an := &session.Analysis{}
+			runner = session.NewProductionRunner(root, waiter, an, (GrokFactory{
+				Book: creds, BaseURL: opts.GrokBaseURL, Client: opts.GrokClient,
+			}).New, emb)
+			owns = true
 		}
 	}
 	s := &shell{
@@ -242,13 +279,63 @@ func newShell(ctx context.Context, opts Options) (*shell, error) {
 		return nil, err
 	}
 	s.reloadList()
-	s.envCfg = envConfig(root, opts)
-	s.creds = opts.Credentials
-	if s.creds == nil {
-		s.creds = NewCredentialBook(nil)
-	}
+	s.envCfg = envCfg
+	s.creds = creds
+	s.modeLocked = locked
+	s.grokBase = opts.GrokBaseURL
+	s.grokClient = opts.GrokClient
+	s.embedder = opts.Embedder
 	s.startEnvCheck()
 	return s, nil
+}
+
+// useProduction 在保存 Key 之后把下一次提问切到生产 Runner。已经是生产模式或窗口锁定演示时不动。
+func (s *shell) useProduction() {
+	if s == nil || s.modeLocked || s.creds == nil || !s.creds.Configured() || strings.TrimSpace(s.root) == "" {
+		return
+	}
+	if lr, ok := s.runner.(*session.LoopRunner); ok && lr.Production != nil {
+		return
+	}
+	waiter := s.waiter
+	if waiter == nil {
+		waiter = session.NewWaiter()
+		waiter.SetOnShow(s.showTicket)
+		s.waiter = waiter
+	}
+	an := s.analysis
+	if an == nil {
+		an = &session.Analysis{}
+		s.analysis = an
+		s.ownsAnalysis = true
+	}
+	emb, err := s.productionEmbedder()
+	if err != nil {
+		s.notice = err.Error()
+		return
+	}
+	next := session.NewProductionRunner(s.root, waiter, an, (GrokFactory{
+		Book: s.creds, BaseURL: s.grokBase, Client: s.grokClient,
+	}).New, emb)
+	s.runner = next
+}
+
+func (s *shell) productionEmbedder() (rag.Embedder, error) {
+	if s != nil && s.embedder != nil {
+		return s.embedder, nil
+	}
+	base := ""
+	if s != nil {
+		base = s.envCfg.OllamaBaseURL
+	}
+	return ollamaEmbedder(base)
+}
+
+func ollamaEmbedder(base string) (rag.Embedder, error) {
+	if strings.TrimSpace(base) == "" {
+		return rag.NewOllamaEmbedder()
+	}
+	return rag.NewOllamaEmbedder(rag.WithOllamaBaseURL(base))
 }
 
 func (s *shell) stop() {
@@ -561,11 +648,18 @@ func (s *shell) dialogOpen() bool {
 }
 
 func (s *shell) banner() string {
+	if lr, ok := s.runner.(*session.LoopRunner); ok && lr.Production != nil && !lr.Demo {
+		return "生产：grok。工具是 search_docs、run_sql、run_python、export_data。"
+	}
 	if lr, ok := s.runner.(*session.LoopRunner); ok && lr.Demo && lr.Analysis != nil {
 		return "演示：确定性模型按场景 1 调用本运行真实的 run_sql / run_python。柱状图来自 run_sql 结果，PNG 从分析会话取回，不联网。"
 	}
 	if lr, ok := s.runner.(*session.LoopRunner); ok && lr.Demo {
-		return "演示：确定性模型，经真实 Agent 循环。确认单来自 Core，不联网。"
+		text := "演示：确定性模型，经真实 Agent 循环。确认单来自 Core，不联网。"
+		if !s.modeLocked && s.creds != nil && !s.creds.Configured() {
+			text += "未配置 Key。请到设置页配置，下一次提问会使用生产 Runner。"
+		}
+		return text
 	}
 	if _, ok := s.runner.(session.ScriptedRunner); ok {
 		return "本地演示回答，不联网。"
@@ -878,7 +972,12 @@ func (s *shell) reopen(tk approval.Ticket) {
 		defer h.Close()
 		svc := run.New(h.Runs)
 		svc.SetApprover(s.waiter)
-		svc.SetExecutor(tool.Execute)
+		svc.SetExecutor(func(ctx context.Context, call tools.Call) (tools.Result, error) {
+			if err := session.PrepareExportResume(ctx, tool, h, call); err != nil {
+				return tools.Result{}, err
+			}
+			return tool.Execute(ctx, call)
+		})
 		res, err := s.waiter.Resume(s.runCtx, svc, tk.RunID)
 		s.afterResume(tk.RunID, res, err)
 	}()

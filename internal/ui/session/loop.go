@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/loveRyujin/lantern/core/agent"
@@ -36,6 +37,13 @@ type LoopRunner struct {
 	Config agent.Config
 	// Analysis 非空时，每次提问另外注册本运行的 run_sql / run_python，图表经它取回。
 	Analysis *Analysis
+	// Production 非空时，每次提问在当前工作区注册 search_docs 和生产 export_data。
+	// 这时不再注册 Tool，避免和 export_data 重名。模型仍由 NewProvider 提供。
+	Production *Production
+
+	mu           sync.Mutex
+	lastProvider llm.Provider
+	lastTools    []tools.Tool
 }
 
 // NewDemoRunner 构造产品窗口用的演示循环。
@@ -55,14 +63,20 @@ func (r *LoopRunner) Executable() tools.Tool {
 	if r == nil {
 		return nil
 	}
+	if r.Production != nil && r.Production.Export != nil {
+		return r.Production.Export
+	}
 	return r.Tool
 }
 
 // Ask 打开工作区，准备工具后写入运行行，然后调用 agent.Loop.Run。工具准备失败时不留下停在 created 的运行行。
 // 运行标识已经存在时直接返回，不进入循环，也不开新票据。
 func (r *LoopRunner) Ask(ctx context.Context, req Ask) (AskResult, error) {
-	if r == nil || r.Waiter == nil || (r.Tool == nil && r.Analysis == nil) {
+	if r == nil || r.Waiter == nil || (r.Tool == nil && r.Analysis == nil && r.Production == nil) {
 		return AskResult{}, errors.New("session: 循环运行器未配置")
+	}
+	if r.Production != nil && r.Analysis == nil {
+		return AskResult{}, errors.New("session: 生产运行器缺少分析工具")
 	}
 	if strings.TrimSpace(r.Root) == "" {
 		return AskResult{}, errors.New("session: 没有数据目录")
@@ -91,10 +105,12 @@ func (r *LoopRunner) Ask(ctx context.Context, req Ask) (AskResult, error) {
 		return AskResult{}, errors.New("session: 没有模型")
 	}
 	reg := &tools.Registry{}
-	if r.Tool != nil {
+	var registered []tools.Tool
+	if r.Production == nil && r.Tool != nil {
 		if err := reg.Register(r.Tool); err != nil {
 			return AskResult{}, err
 		}
+		registered = append(registered, r.Tool)
 	}
 	if r.Analysis != nil {
 		extra, err := r.Analysis.open(ctx, h, req.RunID)
@@ -106,6 +122,23 @@ func (r *LoopRunner) Ask(ctx context.Context, req Ask) (AskResult, error) {
 				_ = r.Analysis.CloseRun(req.RunID)
 				return AskResult{}, err
 			}
+			registered = append(registered, tool)
+		}
+	}
+	var confirm func(context.Context, string, approval.ConsumeContext, string) error
+	if r.Production != nil {
+		extra, next, err := r.Production.open(ctx, h)
+		if err != nil {
+			_ = r.Analysis.CloseRun(req.RunID)
+			return AskResult{}, err
+		}
+		confirm = next
+		for _, tool := range extra {
+			if err := reg.Register(tool); err != nil {
+				_ = r.Analysis.CloseRun(req.RunID)
+				return AskResult{}, err
+			}
+			registered = append(registered, tool)
 		}
 	}
 	release, err := run.Hold(ctx, h.Runs, req.RunID)
@@ -119,18 +152,20 @@ func (r *LoopRunner) Ask(ctx context.Context, req Ask) (AskResult, error) {
 		return AskResult{}, err
 	}
 	status, steps := agent.Persist(run.New(h.Runs))
+	r.remember(provider, registered)
 	loop := &agent.Loop{
-		Provider: provider,
-		Tools:    reg,
-		Policy:   policy.Default(),
-		Approver: r.Waiter,
-		Tickets:  approval.New(h.Runs),
-		Events:   req.Events,
-		Log:      agent.NewSQLiteLog(h.Runs),
-		Audit:    audit.NewSQLite(h.Runs),
-		Status:   status,
-		Steps:    steps,
-		Config:   r.Config,
+		Provider:      provider,
+		Tools:         reg,
+		Policy:        policy.Default(),
+		Approver:      r.Waiter,
+		Tickets:       approval.New(h.Runs),
+		ExportConfirm: confirm,
+		Events:        req.Events,
+		Log:           agent.NewSQLiteLog(h.Runs),
+		Audit:         audit.NewSQLite(h.Runs),
+		Status:        status,
+		Steps:         steps,
+		Config:        r.Config,
 	}
 	out, runErr := loop.Run(ctx, agent.Input{
 		RunID:       req.RunID,

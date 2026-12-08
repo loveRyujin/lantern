@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/loveRyujin/lantern/core/approval"
 	"github.com/loveRyujin/lantern/core/errcode"
 )
 
@@ -319,5 +320,59 @@ func TestNilHandleRejectsExport(t *testing.T) {
 	}
 	if _, err := h.OpenSensitive(t.Context(), ExportGrant{}); !errors.Is(err, ErrExportUnconfirmed) {
 		t.Fatalf("nil open: %v", err)
+	}
+	if _, err := h.GrantConsumedExport(t.Context(), "apr", exportCC("apr"), exportObjectContacts); !errors.Is(err, ErrExportUnconfirmed) {
+		t.Fatalf("nil grant consumed: %v", err)
+	}
+}
+
+func TestGrantConsumedExportOnceAfterMachineConsume(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	h := mustCreate(t, ctx, root, "resume-export")
+	t.Cleanup(func() { _ = h.Close() })
+	assertSensitiveAbsent(t, h.Dir)
+
+	if _, err := h.GrantConsumedExport(ctx, "missing", exportCC("missing"), exportObjectContacts); !errors.Is(err, ErrExportUnconfirmed) {
+		t.Fatalf("伪造确认单: %v", err)
+	}
+	assertSensitiveAbsent(t, h.Dir)
+
+	const id = "consumed-1"
+	mustApproveExport(t, ctx, h, id, exportObjectContacts)
+	if _, err := h.GrantConsumedExport(ctx, id, exportCC(id), exportObjectContacts); !errors.Is(err, ErrExportUnconfirmed) {
+		t.Fatalf("尚未消费却签发了凭证: %v", err)
+	}
+	assertSensitiveAbsent(t, h.Dir)
+	if err := approval.New(h.Runs).Consume(ctx, id, exportCC(id)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.GrantConsumedExport(ctx, id, exportCC(id), "orders"); !errors.Is(err, ErrExportUnconfirmed) {
+		t.Fatalf("对象不符: %v", err)
+	}
+	assertSensitiveAbsent(t, h.Dir)
+	grant, err := h.GrantConsumedExport(ctx, id, exportCC(id), exportObjectContacts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := h.OpenSensitive(ctx, grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	if _, err := h.GrantConsumedExport(ctx, id, exportCC(id), exportObjectContacts); !errors.Is(err, ErrExportUnconfirmed) {
+		t.Fatalf("同一张已消费确认单又签发了凭证: %v", err)
+	}
+	if _, err := h.OpenSensitive(ctx, grant); !errors.Is(err, ErrExportUnconfirmed) {
+		t.Fatalf("凭证被打开了第二次: %v", err)
+	}
+
+	const other = "confirm-path"
+	mustApproveExport(t, ctx, h, other, exportObjectContacts)
+	if _, err := h.ConfirmExport(ctx, other, exportCC(other), exportObjectContacts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.GrantConsumedExport(ctx, other, exportCC(other), exportObjectContacts); !errors.Is(err, ErrExportUnconfirmed) {
+		t.Fatalf("ConfirmExport 之后又签发了第二张凭证: %v", err)
 	}
 }

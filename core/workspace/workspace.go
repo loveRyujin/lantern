@@ -61,6 +61,8 @@ type Handle struct {
 	closed    bool
 	nextGrant uint64
 	grants    map[uint64]*exportGrant
+	// minted 记住本进程已经为哪张确认单签发过凭证。同一张单不能再拿第二张。
+	minted    map[string]struct{}
 	sensitive []*sql.DB
 }
 
@@ -205,6 +207,7 @@ func (h *Handle) Close() error {
 	sensitive := h.sensitive
 	h.sensitive = nil
 	h.grants = nil
+	h.minted = nil
 	h.mu.Unlock()
 
 	var errs []error

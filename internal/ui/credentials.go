@@ -128,6 +128,12 @@ func (b *CredentialBook) detailLocked() string {
 	}
 }
 
+// Configured 表示 grok 现在能拿到 Key：环境变量优先，否则是本次运行的内存。
+func (b *CredentialBook) Configured() bool {
+	st := b.Status()
+	return st.Source == sourceEnv || st.Source == sourceMemory
+}
+
 // Guidance 是设置页和缺少 Key 的对话共用的说明。
 func (b *CredentialBook) Guidance() string {
 	st := b.Status()
@@ -252,7 +258,7 @@ func (m memorySecret) Get(ctx context.Context, name string) (string, error) {
 	return m.key, nil
 }
 
-// GrokFactory 用本凭据本构造 grok。默认窗口仍不切换到它，那是 W7-G 的事。
+// GrokFactory 用本凭据本构造 grok。取 Key 的顺序仍是环境变量优先，其次本次运行的内存。
 type GrokFactory struct {
 	Book    *CredentialBook
 	BaseURL string
