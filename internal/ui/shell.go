@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/loveRyujin/lantern/core/approval"
 	"github.com/loveRyujin/lantern/core/events"
+	"github.com/loveRyujin/lantern/core/llm"
 	"github.com/loveRyujin/lantern/core/pyrt"
 	"github.com/loveRyujin/lantern/core/run"
 	"github.com/loveRyujin/lantern/core/tools"
@@ -52,6 +53,8 @@ type Options struct {
 	// EnvShot 非空时，等环境检测结束，打开设置页写成这张 PNG 后退出。
 	// 和 -check 一样是冒烟工具，不是沙箱自检。
 	EnvShot string
+	// Credentials 是设置页和 grok 工厂共用的凭据本。空则新建，探测真实的 mygo.Secrets。
+	Credentials *CredentialBook
 }
 
 // shell 是主窗口。mygo 类型只留在这个文件所在的包里。
@@ -101,6 +104,11 @@ type shell struct {
 	envReady     bool
 	envRunning   bool
 	settingsOpen bool
+
+	creds     *CredentialBook
+	credDraft string
+	// credWipe 在下一帧绘制输入框之前清空草稿，避免编辑器把刚保存的值写回去。
+	credWipe bool
 }
 
 type overlayKind int
@@ -235,6 +243,10 @@ func newShell(ctx context.Context, opts Options) (*shell, error) {
 	}
 	s.reloadList()
 	s.envCfg = envConfig(root, opts)
+	s.creds = opts.Credentials
+	if s.creds == nil {
+		s.creds = NewCredentialBook(nil)
+	}
 	s.startEnvCheck()
 	return s, nil
 }
@@ -643,6 +655,9 @@ func (s *shell) consume(ask session.Ask, sync bool) error {
 		}
 	}
 	got := <-errc
+	if errors.Is(got.err, llm.ErrMissingAPIKey) && s.creds != nil {
+		got.err = fmt.Errorf("%s\n%w", s.creds.Guidance(), got.err)
+	}
 	finish := func() {
 		s.dropAsk(ask.RunID)
 		s.state.FinishResult(ask.RunID, got.err, got.result.RunState)

@@ -674,6 +674,35 @@ func TestLoopCancelDoesNotRetry(t *testing.T) {
 	}
 }
 
+type missingKeyProvider struct{ n int }
+
+func (p *missingKeyProvider) ID() string { return "grok:missing" }
+
+func (p *missingKeyProvider) Chat(context.Context, llm.Request) (llm.Response, error) {
+	p.n++
+	return llm.Response{}, &llm.Error{Code: llm.CodeMissingAPIKey, Message: llm.MissingAPIKeyMessage}
+}
+
+func TestLoopMissingAPIKeyDoesNotRetry(t *testing.T) {
+	h := newHarness(t, echoSpec(), llm.Say("不该走到这里"))
+	p := &missingKeyProvider{}
+	h.loop.Provider = p
+	out, err := h.run()
+	if p.n != 1 || out.ModelCalls != 1 || out.State != StateFailed || !errors.Is(err, llm.ErrMissingAPIKey) {
+		t.Fatalf("calls=%d model=%d state=%s err=%v", p.n, out.ModelCalls, out.State, err)
+	}
+	if h.echo.n() != 0 || strings.Contains(out.Text, "不该走到这里") {
+		t.Fatalf("exec=%d text=%q", h.echo.n(), out.Text)
+	}
+	evs := modelEvents(h.log.Events())
+	if len(evs) != 1 || evs[0].Code != llm.CodeMissingAPIKey || evs[0].Summary != "模型调用失败" {
+		t.Fatalf("model event %+v", evs)
+	}
+	if strings.Contains(evs[0].Summary, "0123456789") {
+		t.Fatal("摘要里出现了密钥样式")
+	}
+}
+
 func TestLoopMaxSteps(t *testing.T) {
 	steps := make([]llm.Step, 9)
 	for i := range steps {

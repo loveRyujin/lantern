@@ -57,7 +57,7 @@ func TestSettingsInputBeforeDetectionFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, want := range []string{"Ollama", "就绪", "1024", "Python", "缺失", "没有解释器", "runtime_unavailable", "沙箱", "被 Python 阻塞", "凭据", "不保存密钥", "重新检测"} {
+	for _, want := range []string{"Ollama", "就绪", "1024", "Python", "缺失", "没有解释器", "runtime_unavailable", "沙箱", "被 Python 阻塞", "凭据", "不写磁盘", "当前生效", "重新检测"} {
 		if !tt.HasText(want) {
 			t.Fatalf("设置页缺少 %q，现有 %q", want, tt.Texts())
 		}

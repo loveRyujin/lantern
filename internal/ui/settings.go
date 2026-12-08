@@ -7,6 +7,7 @@ import (
 
 	mygoui "github.com/egoist/mygo/ui"
 	"github.com/loveRyujin/lantern/internal/envcheck"
+	"github.com/loveRyujin/lantern/internal/ui/session"
 )
 
 var errSettingsShot = errors.New("ui: 环境检测没有在 30s 内结束")
@@ -49,7 +50,15 @@ func (s *shell) startEnvCheck() {
 	s.mu.Unlock()
 	go func() {
 		report, err := envcheck.Check(s.ctx, cfg)
+		var secretReady bool
+		var secretErr error
+		if s.creds != nil {
+			secretReady, secretErr = s.creds.probeOnce()
+		}
 		apply := func() {
+			if s.creds != nil {
+				s.creds.noteProbe(secretReady, secretErr)
+			}
 			s.envMu.Lock()
 			s.envRunning = false
 			if err != nil {
@@ -116,11 +125,48 @@ func (s *shell) settingsView(c *mygoui.Context) {
 				if mygoui.Button(c, label).Disabled(running).Clicked() {
 					s.startEnvCheck()
 				}
-				mygoui.Text(c, "凭据").Bold()
-				mygoui.Text(c, "API Key 由后续设置接入，这里不保存密钥。").TextColor(t.TextMuted)
+				s.credentialSection(c)
 			})
 		})
 	})
+}
+
+func (s *shell) credentialSection(c *mygoui.Context) {
+	t := c.Theme()
+	if s.credWipe {
+		s.credDraft = ""
+		s.credWipe = false
+	}
+	st := s.creds.Status()
+	mygoui.Text(c, "凭据").Bold()
+	mygoui.Text(c, "当前生效："+st.SourceLabel)
+	if st.Extra != "" {
+		mygoui.Text(c, st.Extra)
+	}
+	mygoui.Text(c, st.Detail)
+	mygoui.Text(c, st.Guidance).TextColor(t.TextMuted)
+	if lr, ok := s.runner.(*session.LoopRunner); ok && lr.Demo {
+		mygoui.Text(c, "当前对话仍是演示模型。Key 保存在本次运行的内存里，生产 Runner 接入后才会用来调用 grok。").TextColor(t.TextMuted)
+	}
+	mygoui.TextInput(c, &s.credDraft).Placeholder("输入后只留在本次运行的内存中").Label("API Key").Password()
+	saved := mygoui.Button(c, "保存到本次运行").Clicked()
+	cleared := mygoui.Button(c, "清除内存中的 Key").Clicked()
+	if saved {
+		_ = s.creds.Save(s.credDraft)
+		s.credDraft = ""
+		s.credWipe = true
+	}
+	if cleared {
+		s.creds.Clear()
+		s.credDraft = ""
+		s.credWipe = true
+	}
+	if saved || cleared {
+		st = s.creds.Status()
+	}
+	if st.Notice != "" {
+		mygoui.Text(c, st.Notice)
+	}
 }
 
 func (s *shell) envItem(c *mygoui.Context, item envcheck.Finding) {
