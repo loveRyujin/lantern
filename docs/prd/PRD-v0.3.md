@@ -9,8 +9,11 @@
 | 周期 | 8 周 |
 | 依据 | PRD v0.2（`/workspace/prd/PRD-v0.2.md`）、技术设计 v0.2（`/workspace/design/tech-design-v0.2.md`）、mygo 调研笔记（`/workspace/research/mygo-notes.md`，mygo v0.6.0，2026-10-21）、2026-10-21 新确认的决策 |
 | 状态 | 待 ryujin 评审。标“建议值，待 ryujin 确认”的数字，以及 §9.2 的待决事项，都需要确认 |
+| 当前阶段凭据口径 | v1 作品集交付版：环境变量读取 + 设置页本次运行内存持有、不落盘。详见 FR-SEC-1、FR-UI-5、US-14。操作系统钥匙串持久化是后续规划项，不是当前阶段验收要求 |
 
 > 本版最大的变化：产品形态从“服务端 + 网页 + docker compose”改成**本地优先的桌面客户端**（mygo，Native UI 为主），并且**全程纯 Go，不开 cgo**。与此冲突的 v0.2 内容（多租户 RLS、Postgres/pgvector、Docker/gVisor 沙箱、他人审批、HTTP API 鉴权）都已改写或移除，详见文末“变更记录 v0.2→v0.3”。
+>
+> 凭据口径已按主干实现回写（Issue #102）：当前阶段不把 API Key 写入系统凭据库或磁盘。下文凡写“系统凭据库 / mygo.Secrets / 钥匙串持久化”且未标明后续规划的，都以 FR-SEC-1 的当前阶段口径为准。
 
 ---
 
@@ -98,7 +101,7 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 **场景 3：敏感导出触发本人确认（HITL）**
 > “把上季度退款率超过 15% 的商品，以及对应退款用户的手机号导出成 CSV。”
 
-期望：Agent 识别出导出涉及敏感字段（phone）→ 执行挂起，客户端弹出确认框（包含将执行的 SQL、涉及字段、预估行数、参数哈希）→ 用户确认后恢复执行，按冻结参数导出到用户选择的位置；用户拒绝则告知结果并给出脱敏替代方案。全过程写入本地审计。
+期望：Agent 识别出导出涉及敏感字段（phone）→ 执行挂起，客户端弹出确认框（包含将执行的 SQL、涉及字段、预估行数、参数哈希）→ 用户确认后恢复执行，按冻结参数把 csv 写到当前工作区的 `exports` 目录；用户拒绝则告知结果并给出脱敏替代方案。全过程写入本地审计。
 
 （同类：写操作，例如“把这些商品状态改为下架”；沙箱申请超出默认权限，例如需要更长超时、更多内存或额外只读目录，都走本人确认。）
 
@@ -118,7 +121,7 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 9. 提示注入基础防护：工具返回和文档内容按“数据”隔离；敏感动作由 Policy 层强制走确认，不依赖模型自觉；沙箱禁网。
 10. **评测框架：headless CLI 一键运行五类评测并输出指标报告（MVP 验收标准，可在 CI 运行）。**
 11. 示例数据集 + 评测数据集（W1 冻结 v1）。
-12. 桌面客户端（mygo Native UI）：工作区切换、对话（`ui/markdown` 流式）、图表（`ui/chart`）、确认弹窗（alert-dialog）、运行轨迹 / 审计查看、设置（API Key 存系统凭据库、Ollama 与 Python 运行时检测）。复杂内容用嵌入的 `ui.WebView` 兜底。
+12. 桌面客户端（mygo Native UI）：工作区切换、对话（`ui/markdown` 流式）、图表（`ui/chart`）、确认弹窗（alert-dialog）、运行轨迹 / 审计查看、设置（API Key 从环境变量读取，或在设置页录入并只留在本次运行内存中、不落盘；Ollama 与 Python 运行时检测）。无 Key 时自动进入演示模式。复杂内容用嵌入的 `ui.WebView` 兜底。
 13. 分发：macOS dmg（Developer ID 签名 + 公证，待开发中验证）；README、演示录屏。
 
 ### 3.2 加分项（时间允许）
@@ -168,7 +171,7 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
   │    ├─ SQL 执行：工作区分析库只读连接
   │    ├─ Sandbox 接口：darwin（sandbox-exec）/ linux（bwrap 或 Landlock+seccomp）/ windows（路线图）
   │    └─ Audit：append-only 本地事件
-  └─ Secrets：mygo.Secrets（系统凭据库）
+  └─ 凭据：环境变量 XAI_API_KEY / GROK_API_KEY，或设置页本次运行内存（不落盘；钥匙串持久化见后续规划）
 [本机 Ollama]   http://localhost:11434，bge-m3（用户自行安装）
 [grok4.6 API]   唯一的出网依赖
 [lantern-eval]  headless CLI：复用 Core，Mock/Live 两种模式，输出报告
@@ -180,7 +183,7 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 - FR-AG-2：工具调用使用结构化参数（JSON Schema 校验）；校验失败时把错误回传给模型，计一次重试。
 - FR-AG-3：每个工具有独立的超时和重试策略（指数退避，最大重试次数可配）；不可重试的错误（权限拒绝、确认被拒、哈希校验失败）不重试。
 - FR-AG-4：每一步（模型输入摘要、工具调用、结果摘要、耗时、token）写入 run_events，同时推送到 UI 事件流。
-- FR-AG-5：LLM Provider 抽象成接口，实现 grok4.6（API Key 从 mygo.Secrets 读取；headless 评测从环境变量读取）和 Mock（用于确定性评测与故障注入）。
+- FR-AG-5：LLM Provider 抽象成接口，实现 grok4.6 和 Mock（用于确定性评测与故障注入）。grok 取 Key 顺序：显式传入的 Key（若有）→ 环境变量 `XAI_API_KEY` → 环境变量 `GROK_API_KEY` → SecretStore。桌面端交给 SecretStore 的是设置页本次运行的内存副本，不是操作系统钥匙串；headless 评测从环境变量读取。
 - FR-AG-6：最终回答必须包含：结论、关键数值、所用口径的引用（文档 ID + 段落）、可展开查看的 SQL/代码、图表。
 - FR-AG-7：Core 不依赖 mygo，UI 和评测 CLI 都通过同一组接口（Provider / Approver / Sandbox / VectorStore / 事件流）驱动 Core。
 
@@ -234,11 +237,12 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 - FR-AP-5：幂等：重复提交同一决定只生效一次；对已终结的确认单再操作返回明确错误。
 - FR-AP-6：`Approver` 接口有两种实现：UI（弹窗）和评测脚本（headless 下按用例预设批准 / 拒绝 / 不响应 / 篡改参数），保证审批流程可以在 CI 中测试。
 - FR-AP-7：所有确认事件写入本地审计。
+- FR-AP-8：演示模式与生产模式的导出确认单跨模式隔离。窗口处于演示模式时，重开并批准生产模式产生的 `export_data` 确认单必须拒绝执行：确认单保持 `pending`，不消耗幂等键，运行保持 `awaiting_approval`，不改写为 `completed` / `failed` / `denied`，并提示先配置 API Key 再回到生产模式执行。生产模式遇到演示模式遗留的确认单时，同样拒绝跨模式执行，不污染状态。拒绝和暂缓仍按原路径处理。配置 API Key 切回生产模式后，同一张暂缓的生产确认单可以重新批准。`-check`、`-chart-demo`、`-pyrt-root` 打开的窗口保持演示，同样不得核销生产确认单。
 
 ### 4.8 工作区隔离 / 凭据 / 审计（轻量）
 - FR-WS-1：工作区 = 本地一个独立目录，包含知识库与向量库、分析库、敏感原文库、运行与审计记录。Core 的所有操作都带 workspace 上下文，各存储按工作区打开**各自的文件**（物理隔离，而不是共用表加过滤）。
 - FR-WS-2：客户端支持创建、切换工作区；示例数据提供“星禾电商”“云杉家居”两个工作区。
-- FR-SEC-1：grok API Key 存在系统凭据库（`mygo.Secrets`：macOS 钥匙串、Linux Secret Service/libsecret）；不落盘明文、不进日志、不进沙箱。Linux 没有 libsecret 时 Secrets 返回 `ErrUnsupported`，降级方案见 §9.2。
+- FR-SEC-1：当前阶段（v1 作品集交付版）grok API Key 的口径是**环境变量读取 + 设置页本次运行内存持有、不落盘**。优先读取环境变量 `XAI_API_KEY`，其次 `GROK_API_KEY`；都没有可用值时，使用设置页录入并只保存在本次运行进程内存中的 Key。重启后内存 Key 消失，需依赖环境变量或重新在设置页录入。启动时没有可用 Key，窗口自动进入演示模式。API Key 不写入磁盘、SQLite、日志、审计轨迹、系统凭据库或沙箱。设置页可对 `mygo.Secrets` 做只读探测以提示凭据库是否可用，但探测读到的值不作为生效 Key，也不调用写入或删除。操作系统钥匙串 / Secret Service 持久化保存 API Key 是后续规划项，不是当前阶段验收要求。
 - FR-AU-1：审计事件 append-only（应用层不提供更新 / 删除接口），字段：时间、工作区、run_id、事件类型、摘要、参数哈希（如有）。
 - FR-AU-2：客户端和评测 CLI 都可以按 run_id / 时间 / 事件类型查询审计。
 - 说明：本地审计的定位是“可追溯”，不防止本机用户直接改文件（防篡改哈希链是 P2）。
@@ -261,9 +265,9 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 ### 4.11 桌面客户端（UI）
 - FR-UI-1：主界面用 mygo Native UI：侧边栏（工作区、会话、待确认列表）+ 对话区（`ui/markdown` 的 `markdown.Stream` 流式渲染，代码块带高亮和复制）+ 图表（`ui/chart` 渲染结构化查询结果，或展示沙箱产出的 PNG）+ 可展开的 SQL/代码 + 引用列表。
 - FR-UI-2：Go↔UI 通信统一抽象为类型化的事件流 `Channel[T]`（token、步骤、确认请求、完成）。Native UI 侧是 Go 泛型 channel，后台 goroutine 通过 `Window.Update` 在主线程更新状态；`ui.WebView` 兜底页面使用 mygo 绑定的 `*mygo.Channel[T]` 流式参数（mygo 文档：有序、页面关闭会取消 ctx、积压超过 1 MiB 产生背压）。
-- FR-UI-3：确认弹窗见 FR-AP-3；应用重启后，待确认的运行重新出现在“待确认”列表中。
+- FR-UI-3：确认弹窗见 FR-AP-3；应用重启后，待确认的运行重新出现在“待确认”列表中。跨模式的 `export_data` 确认单仍可重开查看，但批准时按 FR-AP-8 拒绝执行，确认单留在待确认列表。
 - FR-UI-4：运行轨迹 / 审计视图：按时间显示步骤、工具参数与结果摘要、耗时、状态迁移、确认事件。
-- FR-UI-5：设置 / 环境检测：API Key 录入（写入 mygo.Secrets）、Ollama 连通性与 bge-m3 是否已拉取、Python 运行时状态、沙箱自检（运行一个最小用例）。
+- FR-UI-5：设置 / 环境检测：API Key 录入（只留在本次运行内存中，不落盘、不写入 mygo.Secrets；界面不回显，保存后清掉输入）、当前生效来源（环境变量 / 本次运行内存 / 未配置）、Ollama 连通性与 bge-m3 是否已拉取、Python 运行时状态、沙箱自检（运行一个最小用例）。环境变量优先于内存。未锁定演示的窗口在保存 Key 后，下一次提问改用生产 Runner，不用重启。
 - FR-UI-6：复杂内容（例如 Markdown 不支持的数学公式和原始 HTML、复杂报告）用嵌入的 `ui.WebView` 兜底（P1）。
 - FR-UI-7：UI 层做薄封装（`internal/ui`），Core 不引用 mygo 的类型，以隔离 mygo 0.x API 的变化。
 
@@ -314,9 +318,11 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 **US-06 敏感导出 / 写操作 / 沙箱超权限触发本人确认（P0）**
 作为本地用户，我希望敏感导出、写操作和超出默认权限的沙箱执行都必须由我确认，数据安全可控。
 - Given 场景 3 的问题；When Agent 准备调用 `export_data`；Then 运行进入 `awaiting_approval`，客户端弹出确认框（包含参数快照、哈希、敏感字段、预估行数），此时没有产生任何导出文件。
-- When 用户确认；Then 运行恢复，按**冻结的快照参数**执行（执行前哈希校验通过），导出到用户选择的路径，状态变为 `completed`。
+- When 用户确认；Then 运行恢复，按**冻结的快照参数**执行（执行前哈希校验通过），把 csv 写到当前工作区的 `exports` 目录，状态变为 `completed`。
 - Given `write_action` 或 `run_python` 申请超出默认资源 / 额外只读目录；Then 同样进入确认流程；申请网络权限直接被拒（不弹确认）。
 - 即使模型没有“主动请求确认”，Policy 层也会强制拦截。
+- 生产模式暂缓的 `export_data` 确认单，在无 Key 重启或 `-check` / `-chart-demo` / `-pyrt-root` 进入演示模式后，可以从待确认列表重开，但批准必须被拒绝：确认单保持待确认，不写导出文件，也不把运行标成已完成。配置 API Key 切回生产模式后，同一张单可以重新批准。生产模式同样不得批准演示模式遗留的确认单。
+- 生产导出写入前，工作区 `exports` 必须是工作区内的真实目录，拒绝符号链接；创建导出文件时不跟随符号链接、不覆盖已有文件。`exports` 目录权限为 `0700`，导出 csv 为 `0600`。校验失败时不落文件、不标为 `completed`。
 
 **US-07 确认拒绝 / 超时 / 重复提交 / 参数篡改（P0）**
 作为本地用户，我希望各种异常的确认路径行为确定，流程才可信。
@@ -329,7 +335,7 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 
 **US-08 运行持久化与重启恢复（P0）**
 作为本地用户，我希望关掉或重启应用不会丢失进行中的流程，也不会重复执行有副作用的操作。
-- Given 一个 `awaiting_approval` 的运行；When 退出并重启应用后确认；Then 运行正确恢复并完成。
+- Given 一个 `awaiting_approval` 的运行；When 退出并重启应用后确认；Then 运行正确恢复并完成。若该确认单是生产模式的 `export_data`，重启后窗口因无 Key 进入演示模式，则批准按 FR-AP-8 拒绝，确认单保留；重新配置 Key 并回到生产模式后，同一张单可以批准完成。
 - Given 一个在步骤之间被中断的运行（最后一步为 `done`）；When 应用重启；Then 从断点继续并完成。
 - Given 一个中断时卡在工具执行中的运行（最后一步为 `executing`）；When 应用重启；Then 运行被标记为 `failed` 并写审计，**不自动重跑**，不会一直卡在 `running`。
 - 状态迁移有版本号校验，并发确认不会导致重复执行。
@@ -369,9 +375,11 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 
 **US-14 本地环境就绪与凭据（P0）**
 作为第一次使用的用户，我希望应用能告诉我缺什么、怎么补。
-- API Key 只存在系统凭据库（mygo.Secrets）；日志、数据库文件、沙箱中都找不到明文。
+- 当前阶段 API Key 来自环境变量（`XAI_API_KEY`，其次 `GROK_API_KEY`），或设置页本次运行内存录入；不落盘，不写入系统凭据库。日志、SQLite / 数据库文件、审计轨迹、沙箱中都找不到明文。
+- 启动时没有可用 Key，窗口自动进入演示模式，并提示到设置页配置。保存 Key 后，未锁定演示的窗口在下一次提问改用生产 Runner，不用重启。
+- 重启后内存 Key 消失，需依赖环境变量或重新在设置页录入。生产模式中清除内存 Key、且环境变量也没有 Key 时，窗口不退回演示模型，下一次提问以缺少 Key 结束。
 - 启动或进入设置时检测：Ollama 连通性、bge-m3 是否已拉取、Python 运行时是否可用、沙箱自检是否通过；任何一项不满足都给出明确的指引。
-- Linux 没有 libsecret 时，按 §9.2 决定的降级方案执行，并有提示。
+- 设置页可以提示系统凭据库当前是否可访问（含 Linux 无 libsecret 时的不可用）。这只是探测说明；当前阶段仍不把 Key 写入凭据库。钥匙串持久化不是本故事的验收要求。
 
 **US-15 macOS 可安装分发包（P0，W8 发布验收）**
 作为面试官，我希望能在自己的 Mac 上安装运行。
@@ -388,7 +396,7 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 - Given 已经问过“上个月华东区 GMV”；When 追问“那华南呢？”；Then 正确继承时间范围和口径，结果与基准一致。
 
 **US-18 Linux 分发包（P1）**
-- 产出 tar.gz + install.sh（或 .deb）；README 写明依赖（GTK3、bubblewrap、libsecret、Ollama）。
+- 产出 tar.gz + install.sh（或 .deb）；README 写明依赖（GTK3、bubblewrap、Ollama）。当前阶段凭据不依赖 libsecret；若后续做钥匙串持久化，再把对应依赖写进 README。
 
 **US-19 WebView 兜底的富内容展示（P1）**
 - Native Markdown 不能渲染的内容（公式、HTML 报告）在嵌入的 `ui.WebView` 中正确显示，数据经绑定方法 / `mygo.Channel[T]` 传入。
@@ -418,7 +426,7 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 - 沙箱：macOS Seatbelt / Linux bwrap（或 Landlock+seccomp）；默认禁网、只读文件系统（只有临时工作目录可写）、CPU / 内存 / 进程数 / 超时限制；沙箱进程随应用退出而终止。
 - 应用：macOS 不开 App Sandbox，用 hardened runtime + Developer ID 签名 + 公证；沙箱策略文件和辅助程序随应用签名。
 - 数据：SQL 只读连接 + 单条 SELECT 校验；敏感原文与分析库物理分开存放；导出必须确认。
-- 凭据：grok API Key 存在系统凭据库（mygo.Secrets），不落盘明文、不进日志、不进沙箱。mygo 文档说明：Secrets 防不住同一用户下的其他应用（Linux/Windows 可以直接读取），这一点写进 README 的威胁模型。
+- 凭据：当前阶段 grok API Key 从环境变量读取，或由设置页保存在本次运行内存中，不落盘。不写入磁盘、SQLite、日志、审计轨迹、系统凭据库或沙箱。重启后依赖环境变量或重新录入。操作系统钥匙串持久化是后续规划项；若将来启用，README 威胁模型需写明：mygo 文档指出 Secrets 防不住同一用户下的其他应用（Linux/Windows 可以直接读取）。
 - 注入：数据边界包裹 + Policy 强制确认 + 沙箱禁网 + 敏感数据不可被查询（纵深防御）。
 - 出网：只有 grok4.6 API 一个出网目标；Ollama 只走 localhost。
 
@@ -437,7 +445,7 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 | 并发 | 单工作区同时 2 个运行 | 本地演示规模 |
 
 ### 6.3 可观测（保持轻量）
-- 结构化日志（`log/slog` JSON，写在本地应用数据目录），带 workspace / run_id / step；日志中不出现 API Key 和敏感原文。
+- 结构化日志（`log/slog` JSON，写在本地应用数据目录），带 workspace / run_id / step；日志和审计轨迹中不出现 API Key 和敏感原文。
 - run_events 是主要的可观测数据源，在客户端轨迹视图中查看。
 - 基础计数：运行数、失败数、确认数、工具错误数、检索耗时分布，直接从本地 SQLite 统计。
 
@@ -515,7 +523,7 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 | W4 | 沙箱 ②：macOS（1 周） | `sandbox-exec` + SBPL 策略；资源限制的平台实现与差异记录；孤儿进程清理；macOS 逃逸 / 超限用例集；签名后的应用调用 sandbox-exec 的可行性验证（ad-hoc 签名先行）；**两平台沙箱评测达标（硬门槛）** | US-03、US-04（macOS） |
 | W5 | RAG + 工作区隔离 + 注入防护 | Ollama bge-m3 客户端；导入与两种切分；`VectorStore` 的 SQLite BLOB + 暴力余弦实现；检索 + 引用校验 + 无依据拒答；工作区物理隔离；数据边界包裹与注入用例；RAG 评测、切分对比初版、检索性能基准 | US-02、US-09、US-10、US-16（准备） |
 | W6 | HITL（前 2.5 天）+ UI 起步（后 2.5 天） | Policy（导出 / 写 / 沙箱超权限）；确认单、挂起与恢复、冻结参数哈希校验、拒绝 / 超时 / 幂等；重启恢复（步骤间续跑、执行中→failed）；脚本化 Approver 与确认评测达标。UI：窗口骨架、工作区侧边栏、对话流式 Markdown、事件流打通 | US-06、US-07、US-08、US-13（起步） |
-| W7 | UI 主体（前 4 天）+ MVP 验收（最后 1 天） | `ui/chart` 图表、alert-dialog 确认 + 详情面板、待确认列表、轨迹 / 审计视图、设置与环境检测（Secrets / Ollama / Python / 沙箱自检）、退出拦截；全量评测与 prompt / 检索调优；**W7 末 MVP 验收**（§7.4） | US-11、US-12、US-13、US-14、US-17（可选） |
+| W7 | UI 主体（前 4 天）+ MVP 验收（最后 1 天） | `ui/chart` 图表、alert-dialog 确认 + 详情面板、待确认列表、轨迹 / 审计视图、设置与环境检测（环境变量 / 本次运行内存凭据、Ollama / Python / 沙箱自检）、退出拦截；全量评测与 prompt / 检索调优；**W7 末 MVP 验收**（§7.4） | US-11、US-12、US-13、US-14、US-17（可选） |
 | W8 | 打包签名 + 面试材料 | UI 打磨与 bug 修复（约 1 天）；macOS Developer ID 签名 + 公证 dmg（或 ad-hoc 退化方案）；（可选）Linux tar.gz；README（架构图、威胁模型、沙箱平台差异、设计决策：自写循环 / 状态机 / 纯 Go / 暴力检索）；演示脚本与录屏；最终评测报告 | US-15、US-18（可选）；P1 择优 |
 
 工作量分配：沙箱两平台 = W3 + W4 共 2 周；桌面 UI ≈ 1.5 周（W6 后半 2.5 天 + W7 前 4 天 + W8 打磨约 1 天）。
@@ -557,7 +565,7 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 | Python 运行时分发（内置会增大体积，且所有二进制都要签名公证；检测已安装则依赖用户环境与 pandas 版本） | 安装体验差或公证失败 | W1 spike 决策（§9.2）；沙箱自检 + 明确的引导；运行时不可用时绝不降级为无沙箱执行 |
 | Developer ID 签名、公证与 hardened runtime 下调用 `sandbox-exec` / 内置 Python 的兼容性 | W8 无法交付签名 dmg | W4 先用 ad-hoc 签名验证调用路径；尽早申请苹果开发者账号；退化方案：ad-hoc + README 手动放行 |
 | 依赖用户本机 Ollama | 首次体验门槛高、评测环境不一致 | 环境检测 + 引导；报告记录 Embedding 模型；Mock Embedding 只用于工程类测试 |
-| Linux 无 libsecret 时 Secrets 不可用 | 无法保存 API Key | 降级方案待决（§9.2）；提示用户 |
+| 当前阶段不把 API Key 写入系统凭据库 | 重启后内存 Key 消失 | 依赖环境变量，或重新在设置页录入；无 Key 时进入演示模式。钥匙串持久化留作后续规划 |
 | LLM 生成 SQL 质量不稳定（SQLite 方言） | 端到端准确率不达标 | 提供数据字典与口径上下文；few-shot；SQL 错误回传重试；阈值按实测调整 |
 | Live 评测的不确定性与费用 | 指标波动、预算超支 | 工程类评测用 Mock；控制 Live 用例数；记录模型版本 |
 | 引用忠实度判定主观 | 指标可信度低 | 规则 + LLM-as-judge + 人工抽检 20% |
@@ -576,7 +584,7 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 7. **沙箱默认权限与可申请上限**：默认资源值（§6.2）、确认后可以放宽的硬上限；网络权限在 MVP 中是否一律不可放开（建议：不可放开）。
 8. **敏感数据存储方式**：是否采用“分析库只含脱敏列 + 独立敏感库”的方案（FR-SQL-4）。
 9. **确认超时默认值**（建议 24h；演示时可以调短），以及 Escape 关闭弹窗是否视为“暂缓”。
-10. **Linux 无 libsecret 时的降级**：拒绝保存（每次启动输入）/ 读取环境变量 / 加密文件。
+10. **凭据保存（当前阶段已按主干实现回写）**：采用环境变量读取 + 设置页本次运行内存持有、不落盘。不采用加密文件，也不把 Key 写入操作系统钥匙串。重启后依赖环境变量或重新录入；无 Key 时进入演示模式。Linux 无 libsecret 不影响当前阶段录入。操作系统钥匙串持久化若要做，列为后续规划，不是当前阶段验收要求。
 11. **CI 范围**：macOS runner 是否跑沙箱用例；CI 是否安装 Ollama 来跑 RAG 评测，还是 RAG 只在本地跑。
 12. **§7 所有阈值与用例数**是否采纳；是否用 LLM-as-judge 评估引用忠实度。
 13. **示例数据规模**（订单量、时间跨度）与合成数据生成方式；这也决定 chunk 规模与暴力检索的余量。
@@ -591,7 +599,7 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 - 桌面框架：mygo（`github.com/egoist/mygo`，v0.x），主界面用 Native UI，复杂内容用 `ui.WebView` 兜底，Go↔UI 用类型化流式 Channel[T]。
 - 纯 Go，不开 cgo。
 - 沙箱：各平台原生，统一 `Sandbox` 接口；MVP 只做 macOS（Seatbelt / sandbox-exec）与 Linux（bubblewrap 或 Landlock+seccomp），Windows 进入路线图；macOS 不开 App Sandbox，用 Developer ID 签名 + 公证分发 dmg（待开发中验证）。
-- LLM：grok4.6，API Key 存在 mygo.Secrets。Embedding：本机 Ollama bge-m3（1024 维），由用户自行安装。
+- LLM：grok4.6。当前阶段 API Key 从环境变量读取，或由设置页保存在本次运行内存中，不落盘、不写入 mygo.Secrets。Embedding：本机 Ollama bge-m3（1024 维），由用户自行安装。
 - 向量存储：`VectorStore` 接口；默认实现是纯 Go SQLite 存向量 BLOB + Go 暴力余弦；sqlite-vec / pgvector / Qdrant 是后续可选实现。分析数据也存本地 SQLite。
 - 隔离与确认：多工作区 / 知识库隔离；确认由用户本人在客户端完成；审计本地保存；敏感导出、写操作、沙箱超出默认权限必须确认；参数冻结 + 哈希校验；重启后从步骤间断点恢复，卡在执行中的运行标记为 failed。
 - 保留：自写 Go Agent 循环、工具调用容错、提示注入防护、一键评测出报告（MVP 验收，headless 可进 CI）。
@@ -636,3 +644,4 @@ ryujin 是 Go 后端工程师，正在转做 AI Agent 开发，需要一个面�
 - 其余待决项暂按本文建议值推进。
 - Embedding 模型可插拔（2026-10-21 13:45）：定义 Embedder 接口，默认 Ollama + bge-m3（1024 维），OpenAI / grok 等 embedding API 为可选实现，设置中切换。每个工作区记录所用模型名与维度；切换模型时检测不一致并提示重建索引，禁止混用不同模型的向量检索。
 - 单用户定位（2026-10-21 13:47）：MVP 为本地单用户桌面应用，不做多租户、鉴权与 RLS；仅保留同一用户多工作区之间的数据隔离。多租户与权限体系列入路线图，在后续补充云端能力时再设计。
+- 凭据口径同步（Issue #102，对照主干 `2e6d53cb`）：当前阶段采用环境变量 + 设置页本次运行内存、不落盘；无 Key 启动进入演示模式；保存 Key 后下一次提问切到生产 Runner。生产模式清除内存 Key 后不退回演示模型。演示 / 生产模式不得互相核销对方的导出确认单。操作系统钥匙串持久化不是当前阶段验收要求。
