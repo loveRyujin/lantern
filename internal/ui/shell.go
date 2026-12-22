@@ -971,7 +971,11 @@ func (s *shell) reopen(tk approval.Ticket) {
 		}
 		defer h.Close()
 		svc := run.New(h.Runs)
-		svc.SetApprover(s.waiter)
+		svc.SetApprover(session.ModeApprover{
+			Inner:      s.waiter,
+			Demo:       lr.Demo,
+			Production: lr.Production != nil,
+		})
 		svc.SetExecutor(func(ctx context.Context, call tools.Call) (tools.Result, error) {
 			if err := session.PrepareExportResume(ctx, tool, h, call); err != nil {
 				return tools.Result{}, err
@@ -1005,6 +1009,9 @@ func (s *shell) afterResume(runID string, res run.ResumeResult, err error) {
 			// 写锁有界重试后仍拿不到。整段已回滚，运行仍挂起，确认单还在列表里。
 			// 不把会话标成失败，也不在这里自动再试：用户稍后从列表重开。
 			s.notice = resumeBusyNotice
+		case session.CrossModeExport(err):
+			// 跨模式批准发生在消费之前。确认单和幂等键都还在，运行保持挂起。
+			s.notice = err.Error()
 		case err == nil && res.State == run.StateCompleted:
 			s.notice = "已按冻结参数执行一次。没有继续问模型。"
 			s.state.NoteRun(runID, events.DoneCompleted, s.notice)

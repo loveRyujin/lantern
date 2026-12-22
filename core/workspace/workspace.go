@@ -134,7 +134,7 @@ func Create(ctx context.Context, root, id string) (*Handle, error) {
 		return nil, fmt.Errorf("workspace: id %q: %w", id, err)
 	}
 	for _, sub := range []string{dirExports, dirTmp} {
-		if err := os.Mkdir(filepath.Join(dir, sub), 0o755); err != nil {
+		if err := os.Mkdir(filepath.Join(dir, sub), subdirMode(sub)); err != nil {
 			return nil, fmt.Errorf("workspace: create %s: %w", sub, err)
 		}
 	}
@@ -187,7 +187,7 @@ func openExisting(ctx context.Context, root, id string, recover bool) (*Handle, 
 		}
 	}
 	for _, sub := range []string{dirExports, dirTmp} {
-		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(dir, sub), subdirMode(sub)); err != nil {
 			return nil, fmt.Errorf("workspace: open %s: %w", sub, err)
 		}
 	}
@@ -276,6 +276,13 @@ func validateID(id string) error {
 		return ErrPathEscape
 	}
 	return nil
+}
+
+func subdirMode(sub string) os.FileMode {
+	if sub == dirExports {
+		return 0o700
+	}
+	return 0o755
 }
 
 func escapes(rel string) bool {

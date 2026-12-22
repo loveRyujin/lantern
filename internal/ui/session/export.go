@@ -83,8 +83,12 @@ func (t *ExportTool) Execute(ctx context.Context, call tools.Call) (tools.Result
 	if err != nil {
 		return tools.Result{}, err
 	}
-	path := filepath.Join(ready.h.Dir, "exports", key+".csv")
-	if _, statErr := os.Stat(path); statErr == nil {
+	exportsDir, err := secureExportsDir(ready.h.Dir)
+	if err != nil {
+		return tools.Result{}, err
+	}
+	path := filepath.Join(exportsDir, key+".csv")
+	if _, statErr := os.Lstat(path); statErr == nil {
 		return tools.Result{}, exportUnconfirmed()
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return tools.Result{}, exportUnconfirmed()
@@ -261,16 +265,53 @@ func readContacts(ctx context.Context, db *sql.DB, fields []string, query, key s
 	return buf.Bytes(), n, nil
 }
 
+const (
+	exportsDirMode  = 0o700
+	exportFileMode  = 0o600
+	exportsDirName  = "exports"
+	exportPathError = "导出目录不在工作区内，或不是真实目录"
+)
+
+// secureExportsDir 在写敏感文件前确认 exports 是工作区内的真实目录。
+// 工作区路径先 EvalSymlinks，避免 macOS 上 /var 与 /private/var 被误判成逃逸。
+func secureExportsDir(workspaceDir string) (string, error) {
+	if strings.TrimSpace(workspaceDir) == "" {
+		return "", errors.New(exportPathError)
+	}
+	resolvedWS, err := filepath.EvalSymlinks(workspaceDir)
+	if err != nil {
+		return "", errors.New(exportPathError)
+	}
+	exportsPath := filepath.Join(workspaceDir, exportsDirName)
+	info, err := os.Lstat(exportsPath)
+	if err != nil {
+		return "", errors.New(exportPathError)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", errors.New(exportPathError)
+	}
+	resolvedExports, err := filepath.EvalSymlinks(exportsPath)
+	if err != nil {
+		return "", errors.New(exportPathError)
+	}
+	if resolvedExports != filepath.Join(resolvedWS, exportsDirName) {
+		return "", errors.New(exportPathError)
+	}
+	rel, err := filepath.Rel(resolvedWS, resolvedExports)
+	if err != nil || rel != exportsDirName {
+		return "", errors.New(exportPathError)
+	}
+	if err := os.Chmod(resolvedExports, exportsDirMode); err != nil {
+		return "", err
+	}
+	return resolvedExports, nil
+}
+
 func writeExportFile(path string, body []byte) error {
-	partial := path + ".partial"
-	if err := os.WriteFile(partial, body, 0o644); err != nil {
+	if err := writeExclusiveFile(path, body, exportFileMode); err != nil {
 		return err
 	}
-	if err := os.Rename(partial, path); err != nil {
-		_ = os.Remove(partial)
-		return err
-	}
-	return nil
+	return os.Chmod(path, exportFileMode)
 }
 
 func exportFileKey(id string) bool {
