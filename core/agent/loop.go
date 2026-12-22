@@ -322,6 +322,11 @@ func (l *Loop) handleCalls(ctx context.Context, in Input, resp llm.Response, fai
 					out, _ := l.finish(ctx, in, modelCalls, StateFailed, aerr)
 					return out, false, nil
 				}
+				// 生产导出在确认单消费之后失败时不能再交给模型收成 completed。
+				if l.ExportConfirm != nil && items[i].prepared.Name == "export_data" {
+					out, _ := l.finish(ctx, in, modelCalls, StateFailed, items[i].err)
+					return out, false, nil
+				}
 			}
 			if tools.ArgumentFailure(items[i].err) {
 				// 用户批准时带回的替换参数没通过校验。不计入连续失败。
